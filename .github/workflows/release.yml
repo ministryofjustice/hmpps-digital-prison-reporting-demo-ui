@@ -4,6 +4,15 @@ name: Release
 # prison chart and the probation chart. preprod and prod need a published,
 # non-prerelease GitHub Release. dev and test may also use app-version
 # plus checkout-ref.
+#
+# Manual (Actions UI): prefer environment=dev|test.
+# Selecting preprod/prod as a human fails the guard job.
+# preprod/prod: promote via hmpps-reporting-releases (octo-sts dispatch).
+#
+# Use workflow from: GitHub UI lists branches and tags separately; the
+# workflow file for board promotes should stay on main (dispatch_ref).
+# The app version to deploy is the release-tag input, not the branch/tag
+# used to load this workflow file.
 
 on:
   push:
@@ -61,7 +70,43 @@ permissions:
   id-token: write
 
 jobs:
+  guard:
+    name: Restrict protected environments
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Allow preprod/prod only from releases board
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          case "${ENVIRONMENT}" in
+            dev|test|preprod|prod) ;;
+            *)
+              echo "::error::Invalid environment '${ENVIRONMENT}' (expected dev|test|preprod|prod)"
+              exit 1
+              ;;
+          esac
+          case "${ENVIRONMENT}" in
+            preprod|prod)
+              # Releases board dispatches with an Octo STS installation token.
+              if [ "${ACTOR}" = 'octo-sts[bot]' ] || [ "${TRIGGERING_ACTOR}" = 'octo-sts[bot]' ]; then
+                echo "Protected environment ${ENVIRONMENT}: allowed for ${ACTOR}"
+                exit 0
+              fi
+              echo "::error::preprod/prod cannot be deployed from this repository by ${ACTOR}."
+              echo "::error::Promote via ministryofjustice/hmpps-reporting-releases instead."
+              exit 1
+              ;;
+            *)
+              echo "Unprotected environment ${ENVIRONMENT}: allowed for ${ACTOR}"
+              ;;
+          esac
+
   prison:
+    needs: [guard]
     if: github.event_name == 'workflow_dispatch'
     uses: ministryofjustice/hmpps-reporting-workflows/.github/workflows/generic_release_pipeline.yml@test/tag-based-releases
     secrets: inherit
@@ -79,6 +124,7 @@ jobs:
       enable-sentry: false
 
   probation:
+    needs: [guard]
     if: github.event_name == 'workflow_dispatch'
     uses: ministryofjustice/hmpps-reporting-workflows/.github/workflows/generic_release_pipeline.yml@test/tag-based-releases
     secrets: inherit
